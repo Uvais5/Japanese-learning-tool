@@ -4,14 +4,14 @@ import re
 import unicodedata
 from typing import Any
 
-import cutlet
-import fugashi
 import jaconv
 
 from app.core.dictionary import lookup_word
 
-_tagger: fugashi.Tagger | None = None
-_cutlet: cutlet.Cutlet | None = None
+_tagger: Any = None
+_cutlet: Any = None
+_janome: Any = None
+_backend_mode: str | None = None  # "fugashi" | "janome"
 
 _KANJI_RE = re.compile(r"[\u4e00-\u9faf\u3400-\u4dbf々]")
 _PUNCT_RE = re.compile(r"^[\s\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65!\"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~…・]+$")
@@ -50,19 +50,40 @@ _COMMON_OVERRIDES = {
 }
 
 
-def get_tagger() -> fugashi.Tagger:
-    global _tagger
-    if _tagger is None:
+def _ensure_nlp_backend() -> str:
+    global _tagger, _cutlet, _janome, _backend_mode
+    if _backend_mode is not None:
+        return _backend_mode
+    try:
+        import cutlet
+        import fugashi
+
         _tagger = fugashi.Tagger()
-    return _tagger
-
-
-def get_cutlet() -> cutlet.Cutlet:
-    global _cutlet
-    if _cutlet is None:
         _cutlet = cutlet.Cutlet()
         _cutlet.use_foreign_spelling = False
-    return _cutlet
+        _backend_mode = "fugashi"
+        return _backend_mode
+    except ImportError:
+        from janome.tokenizer import Tokenizer
+
+        _janome = Tokenizer()
+        _backend_mode = "janome"
+        return _backend_mode
+
+
+def _iter_tokens(text: str) -> list[dict[str, str]]:
+    mode = _ensure_nlp_backend()
+    if mode == "fugashi":
+        return [_extract_fugashi_features(w) for w in _tagger(text)]
+    return [_extract_janome_features(w) for w in _janome.tokenize(text)]
+
+
+def _to_romaji(hiragana: str, surface: str) -> str:
+    mode = _ensure_nlp_backend()
+    if mode == "fugashi" and _cutlet is not None:
+        return _cutlet.romaji(hiragana or surface).strip().lower()
+    raw = jaconv.kata2hira(hiragana or surface)
+    return jaconv.kana2alphabet(raw).strip().lower()
 
 
 def contains_kanji(text: str) -> bool:
@@ -76,17 +97,15 @@ def is_punctuation(text: str) -> bool:
 def normalize_japanese(text: str) -> str:
     """Normalize Japanese text to clean hiragana without punctuation for comparison."""
     text = unicodedata.normalize("NFKC", text or "").strip()
-    tagger = get_tagger()
     parts: list[str] = []
-    for word in tagger(text):
-        if is_punctuation(word.surface):
+    for tok in _iter_tokens(text):
+        if is_punctuation(tok["surface"]):
             continue
-        kana = getattr(word.feature, "kana", None) or word.surface
-        parts.append(jaconv.kata2hira(kana))
+        parts.append(tok["hiragana"])
     return "".join(parts)
 
 
-def _extract_token_features(word: Any) -> dict[str, str]:
+def _extract_fugashi_features(word: Any) -> dict[str, str]:
     surface = word.surface
     feat = word.feature
     pos1 = getattr(feat, "pos1", "") or ""
@@ -106,20 +125,34 @@ def _extract_token_features(word: Any) -> dict[str, str]:
     }
 
 
+def _extract_janome_features(word: Any) -> dict[str, str]:
+    surface = word.surface
+    pos_parts = (word.part_of_speech or "").split(",")
+    pos1 = pos_parts[0] if len(pos_parts) > 0 else ""
+    pos2 = pos_parts[1] if len(pos_parts) > 1 else ""
+    reading = word.reading if word.reading and word.reading != "*" else surface
+    hiragana = jaconv.kata2hira(reading)
+    lemma = word.base_form if word.base_form and word.base_form != "*" else surface
+    return {
+        "surface": surface,
+        "hiragana": hiragana,
+        "lemma": lemma,
+        "pos1": pos1,
+        "pos2": pos2,
+    }
+
+
 def analyze_word(surface: str) -> dict[str, str]:
     """Return hiragana reading, romaji, and dictionary lemma for a token."""
-    tagger = get_tagger()
-    katsu = get_cutlet()
     hiragana_parts: list[str] = []
     lemmas: list[str] = []
 
-    for word in tagger(surface):
-        info = _extract_token_features(word)
+    for info in _iter_tokens(surface):
         hiragana_parts.append(info["hiragana"])
         lemmas.append(info["lemma"])
 
     hiragana = "".join(hiragana_parts)
-    romaji = katsu.romaji(hiragana or surface).strip().lower()
+    romaji = _to_romaji(hiragana, surface)
     return {
         "surface": surface,
         "hiragana": hiragana,
@@ -155,21 +188,19 @@ def tokenize_sentence(
     fallback_end: float = 0.0,
 ) -> list[dict[str, Any]]:
     """Tokenize a full Japanese sentence, merge prefixes, map timings, and attach glosses."""
-    tagger = get_tagger()
-    katsu = get_cutlet()
-    raw_words = list(tagger(sentence_text))
+    raw_words = _iter_tokens(sentence_text)
 
     # Merge honorific prefixes (お/ご) with following noun, e.g., お + 腹 -> お腹
     merged_tokens: list[dict[str, str]] = []
     i = 0
     while i < len(raw_words):
-        info = _extract_token_features(raw_words[i])
+        info = raw_words[i]
         if (
-            info["pos1"] == "接頭辞"
+            info["pos1"] in {"接頭辞", "接頭詞"}
             and info["surface"] in {"お", "ご", "御"}
             and i + 1 < len(raw_words)
         ):
-            nxt = _extract_token_features(raw_words[i + 1])
+            nxt = raw_words[i + 1]
             if not is_punctuation(nxt["surface"]):
                 merged_tokens.append(
                     {
@@ -213,8 +244,7 @@ def tokenize_sentence(
             t_end = fallback_start + ratio_e * span_dur
 
         hiragana = tok["hiragana"]
-        # Convert hiragana to romaji via cutlet for reliable phonetic spelling
-        romaji = katsu.romaji(hiragana or surface).strip().lower()
+        romaji = _to_romaji(hiragana, surface)
         # Clean particle reading edge-cases for display romaji
         if surface == "は" and tok["pos1"] == "助詞":
             hiragana = "は"

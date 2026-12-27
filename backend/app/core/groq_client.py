@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
 
-import av
 import httpx
 
 from app.config import GROQ_ASR_MODEL, GROQ_LLM_MODEL, get_ffmpeg_path
@@ -14,16 +14,34 @@ from app.config import GROQ_ASR_MODEL, GROQ_LLM_MODEL, get_ffmpeg_path
 GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_UPLOAD_BYTES = 23 * 1024 * 1024  # Keep safely under Groq's 25 MB limit
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
 def _media_duration_seconds(path: Path) -> float:
     try:
+        import av
+
         with av.open(str(path)) as container:
             if container.duration:
                 return float(container.duration) / 1_000_000.0
             for stream in container.streams:
                 if stream.duration and stream.time_base:
                     return float(stream.duration * stream.time_base)
+    except Exception:
+        pass
+
+    # Fallback via ffmpeg stderr when PyAV is not installed (e.g. Termux/slim servers)
+    try:
+        proc = subprocess.run(
+            [get_ffmpeg_path(), "-i", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        m = _DURATION_RE.search(proc.stderr or "")
+        if m:
+            h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
+            return h * 3600.0 + mn * 60.0 + sec
     except Exception:
         pass
     return 0.0
