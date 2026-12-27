@@ -1,0 +1,10 @@
+.venv/
+.env
+__pycache__/
+*.pyc
+models/
+downloads/
+bin/
+app/db/*.db
+app/db/*.sqlite
+app/db/*.tmp

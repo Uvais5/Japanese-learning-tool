@@ -1,0 +1,15 @@
+# Secrets & environments
+backend/.env
+frontend/.env
+backend/.venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Downloaded models, binaries, media, and generated SQLite DBs
+backend/models/
+backend/downloads/
+backend/bin/
+backend/app/db/*.db
+backend/app/db/*.sqlite
+backend/app/db/*.tmp

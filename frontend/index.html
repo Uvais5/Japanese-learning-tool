@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JP Immersion Player</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Loader & Navigation Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">語</span>
+        <div class="brand-text">
+          <span class="brand-title">JP Immersion</span>
+          <span id="health-pill" class="health-pill" title="Backend status">Connecting...</span>
+        </div>
+      </div>
+
+      <form id="yt-form" class="url-form">
+        <input
+          id="yt-url-input"
+          type="text"
+          placeholder="Paste YouTube URL or Video ID..."
+          autocomplete="off"
+        />
+        <button id="yt-load-btn" type="submit" class="btn btn-primary">Load</button>
+      </form>
+
+      <div class="topbar-actions">
+        <label class="btn btn-secondary file-btn" title="Upload local video or audio">
+          <span>Upload Video</span>
+          <input id="local-file-input" type="file" accept="video/*,audio/*,.mkv,.mp4,.webm,.mp3,.wav,.m4a" hidden />
+        </label>
+        <button id="sample-btn" type="button" class="btn btn-accent hidden" title="Load workspace sample video">
+          Demo Video
+        </button>
+        <button id="library-btn" type="button" class="btn btn-ghost" title="Cached video library">
+          Library (<span id="library-count">0</span>)
+        </button>
+        <button id="settings-btn" type="button" class="btn btn-ghost" title="Configure Groq Whisper API or Local Engine">
+          ⚙ Engine
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Split View: Video Top + Phrase Cards Bottom -->
+    <main class="main-split">
+      <!-- Top Pane: Video Player -->
+      <section class="video-pane">
+        <div class="video-stage" id="video-stage">
+          <div id="video-placeholder" class="video-placeholder">
+            <div class="placeholder-inner">
+              <div class="placeholder-icon">▶</div>
+              <h2>Load a Japanese Video to Begin</h2>
+              <p>Paste a YouTube link above, upload a local MP4/audio file, or click <strong>Demo Video</strong> to watch synchronized phrase cards with furigana, romaji, and inline glosses.</p>
+            </div>
+          </div>
+
+          <div id="yt-player-host" class="player-layer hidden">
+            <div id="yt-player"></div>
+          </div>
+
+          <video id="local-player" class="player-layer hidden" playsinline></video>
+
+          <!-- Processing Overlay -->
+          <div id="loading-overlay" class="loading-overlay hidden">
+            <div class="spinner"></div>
+            <p id="loading-text">Processing Japanese audio locally with faster-whisper...</p>
+          </div>
+        </div>
+
+        <!-- Custom Player Transport & Study Toggles -->
+        <div class="controls-bar">
+          <div class="controls-left">
+            <button id="play-pause-btn" type="button" class="icon-btn" title="Play / Pause (Space)" disabled>
+              <span id="play-icon">▶</span>
+            </button>
+            <button id="prev-card-btn" type="button" class="icon-btn" title="Previous Sentence (←)" disabled>⏮</button>
+            <button id="next-card-btn" type="button" class="icon-btn" title="Next Sentence (→)" disabled>⏭</button>
+            <span id="time-display" class="time-display">0:00 / 0:00</span>
+          </div>
+
+          <div class="scrubber-wrap">
+            <input id="scrubber" type="range" min="0" max="100" step="0.05" value="0" disabled />
+          </div>
+
+          <div class="controls-right">
+            <button id="yt-fallback-btn" type="button" class="pill-btn hidden" title="Switch to local video stream if YouTube embed is blocked">
+              📺 Fix Video
+            </button>
+            <button id="speed-btn" type="button" class="pill-btn" title="Playback Speed">1x</button>
+            <button id="loop-btn" type="button" class="pill-btn" title="A–B Loop Active Sentence (L)">
+              🔁 A–B
+            </button>
+            <button id="toggle-furigana" type="button" class="pill-btn active" title="Toggle Furigana (F)">
+              ふりがな
+            </button>
+            <button id="toggle-romaji" type="button" class="pill-btn active" title="Toggle Romaji (R)">
+              Romaji
+            </button>
+            <button id="toggle-gloss" type="button" class="pill-btn active" title="Toggle Word Glosses (G)">
+              Gloss
+            </button>
+            <button id="toggle-translation" type="button" class="pill-btn active" title="Toggle English Sentence (T)">
+              EN
+            </button>
+            <button id="shadow-btn" type="button" class="pill-btn pill-mic" title="Open Mic Shadowing (S)">
+              🎙 Shadow
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Bottom Pane: Synchronized Phrase-Card Feed -->
+      <section class="feed-pane" id="feed-pane">
+        <!-- Subtle Twilight Mt. Fuji & Pagoda Backdrop -->
+        <div class="twilight-backdrop" aria-hidden="true">
+          <svg viewBox="0 0 800 320" preserveAspectRatio="xMidYMax slice">
+            <defs>
+              <linearGradient id="skyGlow" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#0b0e1e" stop-opacity="0" />
+                <stop offset="100%" stop-color="#35203b" stop-opacity="0.32" />
+              </linearGradient>
+              <radialGradient id="sunGlow" cx="62%" cy="72%" r="35%">
+                <stop offset="0%" stop-color="#ff6b5b" stop-opacity="0.22" />
+                <stop offset="100%" stop-color="#ff6b5b" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <rect width="800" height="320" fill="url(#skyGlow)" />
+            <rect width="800" height="320" fill="url(#sunGlow)" />
+            <!-- Mt. Fuji silhouette -->
+            <path d="M250 320 L440 165 L495 165 L695 320 Z" fill="#151830" opacity="0.72" />
+            <path d="M440 165 L495 165 L520 187 L485 182 L470 192 L450 180 L422 186 Z" fill="#3a3f68" opacity="0.45" />
+            <!-- Distant hills -->
+            <path d="M0 320 Q160 250 340 300 T800 290 L800 320 Z" fill="#0d1022" opacity="0.88" />
+            <!-- Pagoda silhouette -->
+            <g transform="translate(650, 178)" fill="#0a0c1a" opacity="0.82">
+              <rect x="27" y="0" width="4" height="16" />
+              <polygon points="15,18 43,18 29,11" />
+              <rect x="21" y="18" width="16" height="12" />
+              <polygon points="11,32 47,32 29,24" />
+              <rect x="19" y="32" width="20" height="14" />
+              <polygon points="8,48 50,48 29,39" />
+              <rect x="17" y="48" width="24" height="18" />
+              <polygon points="4,68 54,68 29,57" />
+              <rect x="15" y="68" width="28" height="45" />
+            </g>
+          </svg>
+        </div>
+
+        <div id="cards-feed" class="cards-feed">
+          <div class="empty-feed-state" id="empty-feed-state">
+            <p>Phrase cards will appear here once a video is loaded.</p>
+          </div>
+        </div>
+
+        <button id="recenter-btn" type="button" class="recenter-btn hidden">
+          ↓ Recenter Active Card
+        </button>
+      </section>
+    </main>
+
+    <!-- Dictionary Inspector Toast/Drawer -->
+    <aside id="dict-popover" class="dict-popover hidden">
+      <div class="dict-header">
+        <div>
+          <span id="dict-word" class="dict-word"></span>
+          <span id="dict-reading" class="dict-reading"></span>
+          <span id="dict-romaji" class="dict-romaji"></span>
+        </div>
+        <button id="dict-close" type="button" class="close-btn">✕</button>
+      </div>
+      <div id="dict-senses" class="dict-senses"></div>
+    </aside>
+
+    <!-- Shadowing Drawer -->
+    <aside id="shadow-panel" class="shadow-panel hidden">
+      <div class="shadow-header">
+        <div class="shadow-title-group">
+          <span class="shadow-badge">🎙 Shadowing Practice</span>
+          <span id="shadow-target-text" class="shadow-target">Select or play a sentence</span>
+        </div>
+        <button id="shadow-close" type="button" class="close-btn">✕</button>
+      </div>
+
+      <div class="shadow-controls">
+        <button id="shadow-loop-btn" type="button" class="btn btn-secondary">
+          🔁 Loop Sentence
+        </button>
+        <button id="shadow-record-btn" type="button" class="btn btn-record">
+          ● Start Recording
+        </button>
+        <span id="shadow-status" class="shadow-status">Ready</span>
+      </div>
+
+      <div id="shadow-result" class="shadow-result hidden">
+        <div class="shadow-score-row">
+          <span id="shadow-score-badge" class="score-badge">0%</span>
+          <div class="shadow-heard">
+            <div><strong>Heard:</strong> <span id="shadow-spoken">—</span></div>
+            <div class="muted"><strong>Expected kana:</strong> <span id="shadow-expected-kana">—</span></div>
+          </div>
+        </div>
+        <div id="shadow-token-chips" class="shadow-token-chips"></div>
+      </div>
+    </aside>
+
+    <!-- Cached Video Library Modal -->
+    <div id="library-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Cached Video Library</h3>
+          <button id="library-close" type="button" class="close-btn">✕</button>
+        </div>
+        <div id="library-list" class="library-list"></div>
+      </div>
+    </div>
+
+    <!-- Engine / Groq Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Speech Engine Settings</h3>
+          <button id="settings-close" type="button" class="close-btn">✕</button>
+        </div>
+        <form id="settings-form" class="settings-form">
+          <label class="field-label">
+            <span>Backend Server URL (for Vercel / Remote Deploy)</span>
+            <input
+              id="backend-url-input"
+              type="url"
+              class="field-input"
+              placeholder="https://your-backend-server.com (blank = localhost)"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field-label">
+            <span>ASR Mode</span>
+            <select id="asr-engine-select" class="field-input">
+              <option value="auto">Auto (Groq API if key set, else Local)</option>
+              <option value="groq">Groq Whisper API (Fast Cloud)</option>
+              <option value="local">Local faster-whisper (100% Offline)</option>
+            </select>
+          </label>
+          <label class="field-label">
+            <span>Groq API Key (<a href="https://console.groq.com/keys" target="_blank" rel="noreferrer" class="inline-link">Get free key</a>)</span>
+            <input
+              id="groq-key-input"
+              type="password"
+              class="field-input"
+              placeholder="gsk_... (saved locally in backend/.env)"
+              autocomplete="off"
+            />
+          </label>
+          <div id="settings-status-line" class="settings-note"></div>
+          <div class="settings-actions">
+            <button type="submit" class="btn btn-primary">Save Settings</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="config.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
