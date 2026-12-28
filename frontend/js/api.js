@@ -75,7 +75,8 @@ export const api = {
       return job.result;
     } catch (err) {
       // Fallback to synchronous endpoint if connected to an older backend without /process-async
-      if (err.message && err.message.includes("404")) {
+      const msg = err.message || "";
+      if (msg.includes("404") || msg.includes("405") || msg.includes("Method Not Allowed")) {
         return requestJson("/api/video/process", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

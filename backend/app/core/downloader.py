@@ -108,7 +108,13 @@ def extract_wav_16k(input_media: Path, output_wav: Path) -> Path:
     return output_wav
 
 
-def _download_with_ytdlp_cli(ytdlp_bin: str, video_id: str, yt_url: str, work_dir: Path) -> dict[str, Any]:
+def _download_with_ytdlp_cli(
+    ytdlp_bin: str,
+    video_id: str,
+    yt_url: str,
+    work_dir: Path,
+    prefer_compact_audio: bool = False,
+) -> dict[str, Any]:
     """Download best audio and info.json using standalone yt-dlp; fetch EN subtitles best-effort."""
     out_tmpl = str(work_dir / f"{video_id}.%(ext)s")
     base_cmd = [
@@ -120,11 +126,19 @@ def _download_with_ytdlp_cli(ytdlp_bin: str, video_id: str, yt_url: str, work_di
     if shutil.which("node"):
         base_cmd.extend(["--js-runtimes", "node"])
 
+    # In Groq mode, prefer <=96kbps (<23MB for ~35-50m) so it uploads directly without ffmpeg re-encoding
+    fmt = (
+        "bestaudio[ext=webm][filesize<23M]/bestaudio[ext=m4a][filesize<23M]/"
+        "bestaudio[abr<=96]/bestaudio/best"
+        if prefer_compact_audio
+        else "bestaudio/best"
+    )
+
     # 1. Download audio + metadata without subtitles so subtitle 429 rate-limits never abort the video
     audio_cmd = [
         *base_cmd,
         "-f",
-        "bestaudio/best",
+        fmt,
         "--write-info-json",
         "-o",
         out_tmpl,
@@ -182,11 +196,24 @@ def download_youtube_audio(url_or_id: str, convert_to_wav: bool = True) -> dict[
 
     info: dict[str, Any] | None = None
     ytdlp_bin = get_ytdlp_path()
+    prefer_compact = not convert_to_wav
     if ytdlp_bin:
-        info = _download_with_ytdlp_cli(ytdlp_bin, video_id, yt_url, work_dir)
+        info = _download_with_ytdlp_cli(
+            ytdlp_bin,
+            video_id,
+            yt_url,
+            work_dir,
+            prefer_compact_audio=prefer_compact,
+        )
     else:
+        fmt = (
+            "bestaudio[ext=webm][filesize<23M]/bestaudio[ext=m4a][filesize<23M]/"
+            "bestaudio[abr<=96]/bestaudio/best"
+            if prefer_compact
+            else "bestaudio/best"
+        )
         base_opts: dict[str, Any] = {
-            "format": "bestaudio/best",
+            "format": fmt,
             "outtmpl": out_tmpl,
             "nopart": True,
             "quiet": True,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import mimetypes
 import re
 import subprocess
 import tempfile
@@ -14,6 +15,18 @@ from app.config import GROQ_ASR_MODEL, GROQ_LLM_MODEL, get_ffmpeg_path
 GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_UPLOAD_BYTES = 23 * 1024 * 1024  # Keep safely under Groq's 25 MB limit
+_GROQ_DIRECT_EXTS = {".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".wav", ".webm"}
+_MIME_BY_EXT = {
+    ".webm": "audio/webm",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".mpga": "audio/mpeg",
+    ".mpeg": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".mp4": "video/mp4",
+    ".flac": "audio/flac",
+}
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
 
 
@@ -48,7 +61,14 @@ def _media_duration_seconds(path: Path) -> float:
 
 
 def _prepare_audio_chunks(audio_path: Path, work_dir: Path) -> list[tuple[Path, float]]:
-    """Compress audio to 48kbps mono MP3 (<25MB) and split into 20-min chunks if needed."""
+    """Upload directly if already Groq-compatible and <23MB; otherwise compress/split with ffmpeg."""
+    if (
+        audio_path.suffix.lower() in _GROQ_DIRECT_EXTS
+        and audio_path.exists()
+        and audio_path.stat().st_size <= MAX_UPLOAD_BYTES
+    ):
+        return [(audio_path, 0.0)]
+
     ffmpeg_bin = get_ffmpeg_path()
     compressed = work_dir / "groq_upload.mp3"
     cmd = [
@@ -107,21 +127,32 @@ def groq_transcribe_japanese(audio_path: Path, api_key: str) -> tuple[list[dict[
 
     with tempfile.TemporaryDirectory(prefix="groq_asr_") as tmpdir:
         chunks = _prepare_audio_chunks(audio_path, Path(tmpdir))
+        candidate_asr_models = list(dict.fromkeys([GROQ_ASR_MODEL, "whisper-large-v3-turbo", "whisper-large-v3"]))
         with httpx.Client(timeout=180.0) as client:
             for chunk_path, offset in chunks:
-                with chunk_path.open("rb") as audio_file:
-                    files = {"file": (chunk_path.name, audio_file, "audio/mpeg")}
-                    data = {
-                        "model": GROQ_ASR_MODEL,
-                        "language": "ja",
-                        "response_format": "verbose_json",
-                        "timestamp_granularities[]": ["word", "segment"],
-                    }
-                    resp = client.post(GROQ_TRANSCRIBE_URL, headers=headers, files=files, data=data)
+                ext = chunk_path.suffix.lower()
+                mime_type = _MIME_BY_EXT.get(ext) or mimetypes.guess_type(chunk_path.name)[0] or "audio/mpeg"
+                resp = None
+                for asr_model in candidate_asr_models:
+                    with chunk_path.open("rb") as audio_file:
+                        files = {"file": (chunk_path.name, audio_file, mime_type)}
+                        data = {
+                            "model": asr_model,
+                            "language": "ja",
+                            "response_format": "verbose_json",
+                            "timestamp_granularities[]": ["word", "segment"],
+                        }
+                        resp = client.post(GROQ_TRANSCRIBE_URL, headers=headers, files=files, data=data)
+                    if resp.status_code == 200:
+                        break
+                    if resp.status_code in {413, 429} and "rate_limit" in resp.text.lower():
+                        continue
+                    break
 
-                if resp.status_code != 200:
-                    detail = resp.text[:400]
-                    raise RuntimeError(f"Groq Whisper API error ({resp.status_code}): {detail}")
+                if resp is None or resp.status_code != 200:
+                    detail = resp.text[:400] if resp is not None else "No response"
+                    code = resp.status_code if resp is not None else 500
+                    raise RuntimeError(f"Groq Whisper API error ({code}): {detail}")
 
                 payload = resp.json()
                 chunk_dur = float(payload.get("duration") or 0.0)
