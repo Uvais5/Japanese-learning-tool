@@ -167,7 +167,7 @@ def groq_translate_sentences(sentences_texts: list[str], api_key: str) -> list[s
         "Content-Type": "application/json",
     }
     translations: list[str] = []
-    batch_size = 35
+    batch_size = 120
     candidate_models = list(
         dict.fromkeys([GROQ_LLM_MODEL, "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b"])
     )

@@ -54,12 +54,36 @@ export const api = {
     return requestJson(`/api/video/${encodeURIComponent(videoId)}`);
   },
 
-  processYouTube(url, force = false) {
-    return requestJson("/api/video/process", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url, force }),
-    });
+  async processYouTube(url, force = false, onStage = null) {
+    try {
+      let job = await requestJson("/api/video/process-async", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, force }),
+      });
+      if (job.status === "done" && job.result) {
+        return job.result;
+      }
+      while (job.status === "running") {
+        if (onStage && job.stage) onStage(job.stage);
+        await new Promise((r) => setTimeout(r, 2000));
+        job = await requestJson(`/api/video/job/${encodeURIComponent(job.job_id)}`);
+      }
+      if (job.status === "error") {
+        throw new Error(job.error || "Video processing failed");
+      }
+      return job.result;
+    } catch (err) {
+      // Fallback to synchronous endpoint if connected to an older backend without /process-async
+      if (err.message && err.message.includes("404")) {
+        return requestJson("/api/video/process", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, force }),
+        });
+      }
+      throw err;
+    }
   },
 
   prepareYouTubeFallback(videoId) {

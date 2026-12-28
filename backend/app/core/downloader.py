@@ -115,6 +115,7 @@ def _download_with_ytdlp_cli(ytdlp_bin: str, video_id: str, yt_url: str, work_di
         ytdlp_bin,
         "--no-playlist",
         "--no-warnings",
+        "--no-part",
     ]
     if shutil.which("node"):
         base_cmd.extend(["--js-runtimes", "node"])
@@ -160,7 +161,7 @@ def _download_with_ytdlp_cli(ytdlp_bin: str, video_id: str, yt_url: str, work_di
     return info
 
 
-def download_youtube_audio(url_or_id: str) -> dict[str, Any]:
+def download_youtube_audio(url_or_id: str, convert_to_wav: bool = True) -> dict[str, Any]:
     """Download temporary audio and optional English captions from YouTube via yt-dlp."""
     video_id = extract_youtube_id(url_or_id)
     work_dir = DOWNLOADS_DIR / f"yt_{video_id}"
@@ -187,6 +188,7 @@ def download_youtube_audio(url_or_id: str) -> dict[str, Any]:
         base_opts: dict[str, Any] = {
             "format": "bestaudio/best",
             "outtmpl": out_tmpl,
+            "nopart": True,
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
@@ -212,6 +214,7 @@ def download_youtube_audio(url_or_id: str) -> dict[str, Any]:
     title = (info or {}).get("title") or f"YouTube Video ({video_id})"
     duration = float((info or {}).get("duration") or 0.0)
 
+    audio_path = wav_path
     if not wav_path.exists():
         audio_files = [
             p
@@ -220,7 +223,11 @@ def download_youtube_audio(url_or_id: str) -> dict[str, Any]:
         ]
         if not audio_files:
             raise RuntimeError("yt-dlp did not produce an audio file.")
-        extract_wav_16k(audio_files[0], wav_path)
+        if convert_to_wav:
+            extract_wav_16k(audio_files[0], wav_path)
+            audio_path = wav_path
+        else:
+            audio_path = audio_files[0]
 
     en_cues: list[dict[str, Any]] = []
     for vtt_file in sorted(work_dir.glob(f"{video_id}*.vtt")):
@@ -232,7 +239,7 @@ def download_youtube_audio(url_or_id: str) -> dict[str, Any]:
         "video_id": video_id,
         "title": title,
         "duration": duration,
-        "audio_path": wav_path,
+        "audio_path": audio_path,
         "en_subtitles": en_cues,
     }
 

@@ -4,6 +4,7 @@ import hashlib
 import mimetypes
 import re
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -11,7 +12,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from app.config import DOWNLOADS_DIR, WORKSPACE_DIR
+from app.config import DOWNLOADS_DIR, WORKSPACE_DIR, is_groq_active
 from app.core.downloader import (
     download_youtube_audio,
     download_youtube_video_mp4,
@@ -32,6 +33,16 @@ from app.db.cache import (
 router = APIRouter()
 
 _ALLOWED_MEDIA_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".m4v", ".mp3", ".wav", ".m4a", ".ogg"}
+_LOCKS_GUARD = threading.Lock()
+_VIDEO_LOCKS: dict[str, threading.Lock] = {}
+_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _get_video_lock(video_id: str) -> threading.Lock:
+    with _LOCKS_GUARD:
+        if video_id not in _VIDEO_LOCKS:
+            _VIDEO_LOCKS[video_id] = threading.Lock()
+        return _VIDEO_LOCKS[video_id]
 
 
 class ProcessYouTubeRequest(BaseModel):
@@ -97,9 +108,73 @@ def list_videos() -> dict[str, Any]:
     }
 
 
+def _run_youtube_pipeline(url: str, video_id: str, force: bool = False, job_id: Optional[str] = None) -> dict[str, Any]:
+    lock = _get_video_lock(video_id)
+    with lock:
+        if not force:
+            cached = get_cached_video(video_id)
+            if cached:
+                _cleanup_youtube_audio_artifacts(video_id)
+                _cleanup_other_videos(video_id)
+                return cached
+
+        if job_id and job_id in _JOBS:
+            _JOBS[job_id]["stage"] = "Downloading YouTube audio..."
+
+        try:
+            dl = download_youtube_audio(url, convert_to_wav=not is_groq_active())
+            if job_id and job_id in _JOBS:
+                _JOBS[job_id]["stage"] = (
+                    "Transcribing & translating via Groq Whisper..."
+                    if is_groq_active()
+                    else "Transcribing locally with faster-whisper..."
+                )
+            result = transcribe_and_build_sentences(
+                audio_path=dl["audio_path"],
+                en_subtitles=dl.get("en_subtitles"),
+            )
+        finally:
+            _cleanup_youtube_audio_artifacts(video_id)
+
+        duration = dl["duration"] or result["duration"]
+        payload: dict[str, Any] = {
+            "video_id": video_id,
+            "source_type": "youtube",
+            "source_ref": f"https://www.youtube.com/watch?v={video_id}",
+            "media_url": None,
+            "title": dl["title"],
+            "duration": round(float(duration), 3),
+            "sentences": result["sentences"],
+        }
+        save_cached_video(
+            video_id=video_id,
+            source_type="youtube",
+            source_ref=payload["source_ref"],
+            title=payload["title"],
+            duration=payload["duration"],
+            payload=payload,
+        )
+        _cleanup_other_videos(video_id)
+        return payload
+
+
 @router.post("/process")
 def process_youtube_video(req: ProcessYouTubeRequest) -> dict[str, Any]:
-    """Download YouTube audio, transcribe with faster-whisper, analyze NLP & glosses, and cache."""
+    """Download YouTube audio, transcribe, analyze NLP & glosses, and cache."""
+    try:
+        video_id = extract_youtube_id(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        return _run_youtube_pipeline(req.url, video_id, force=req.force)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Video processing failed: {exc}") from exc
+
+
+@router.post("/process-async")
+def process_youtube_video_async(req: ProcessYouTubeRequest) -> dict[str, Any]:
+    """Start YouTube processing in background so Cloudflare/proxies never time out."""
     try:
         video_id = extract_youtube_id(req.url)
     except ValueError as exc:
@@ -110,39 +185,41 @@ def process_youtube_video(req: ProcessYouTubeRequest) -> dict[str, Any]:
         if cached:
             _cleanup_youtube_audio_artifacts(video_id)
             _cleanup_other_videos(video_id)
-            return cached
+            return {"job_id": video_id, "status": "done", "stage": "Loaded from cache", "result": cached}
 
-    try:
-        dl = download_youtube_audio(req.url)
-        result = transcribe_and_build_sentences(
-            audio_path=dl["audio_path"],
-            en_subtitles=dl.get("en_subtitles"),
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Video processing failed: {exc}") from exc
-    finally:
-        _cleanup_youtube_audio_artifacts(video_id)
+    existing = _JOBS.get(video_id)
+    if existing and existing.get("status") == "running":
+        return {"job_id": video_id, "status": "running", "stage": existing.get("stage", "Processing...")}
 
-    duration = dl["duration"] or result["duration"]
-    payload: dict[str, Any] = {
-        "video_id": video_id,
-        "source_type": "youtube",
-        "source_ref": f"https://www.youtube.com/watch?v={video_id}",
-        "media_url": None,
-        "title": dl["title"],
-        "duration": round(float(duration), 3),
-        "sentences": result["sentences"],
+    _JOBS[video_id] = {"status": "running", "stage": "Starting YouTube download...", "result": None, "error": None}
+
+    def _worker() -> None:
+        try:
+            payload = _run_youtube_pipeline(req.url, video_id, force=req.force, job_id=video_id)
+            _JOBS[video_id] = {"status": "done", "stage": "Ready", "result": payload, "error": None}
+        except Exception as exc:
+            _JOBS[video_id] = {"status": "error", "stage": "Failed", "result": None, "error": str(exc)}
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": video_id, "status": "running", "stage": _JOBS[video_id]["stage"]}
+
+
+@router.get("/job/{job_id}")
+def get_processing_job(job_id: str) -> dict[str, Any]:
+    """Poll background YouTube processing status."""
+    job = _JOBS.get(job_id)
+    if not job:
+        cached = get_cached_video(job_id)
+        if cached:
+            return {"job_id": job_id, "status": "done", "stage": "Ready", "result": cached}
+        raise HTTPException(status_code=404, detail="Job not found")
+    return {
+        "job_id": job_id,
+        "status": job["status"],
+        "stage": job.get("stage", ""),
+        "result": job.get("result") if job["status"] == "done" else None,
+        "error": job.get("error") if job["status"] == "error" else None,
     }
-    save_cached_video(
-        video_id=video_id,
-        source_type="youtube",
-        source_ref=payload["source_ref"],
-        title=payload["title"],
-        duration=payload["duration"],
-        payload=payload,
-    )
-    _cleanup_other_videos(video_id)
-    return payload
 
 
 @router.post("/upload")
@@ -183,8 +260,11 @@ async def upload_local_video(
 
     wav_path = media_dir / "audio_16k.wav"
     try:
-        extract_wav_16k(saved_media, wav_path)
-        result = transcribe_and_build_sentences(audio_path=wav_path, en_subtitles=en_cues or None)
+        if is_groq_active():
+            result = transcribe_and_build_sentences(audio_path=saved_media, en_subtitles=en_cues or None)
+        else:
+            extract_wav_16k(saved_media, wav_path)
+            result = transcribe_and_build_sentences(audio_path=wav_path, en_subtitles=en_cues or None)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Local media processing failed: {exc}") from exc
     finally:

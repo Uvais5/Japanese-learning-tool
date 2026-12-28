@@ -322,10 +322,12 @@ els.ytForm.addEventListener("submit", async (ev) => {
   const url = els.ytUrlInput.value.trim();
   if (!url) return;
 
-  setLoading(true, "Downloading YouTube audio & running local Japanese ASR...");
+  setLoading(true, "Starting YouTube processing...");
   els.ytLoadBtn.disabled = true;
   try {
-    const data = await api.processYouTube(url);
+    const data = await api.processYouTube(url, false, (stage) => {
+      setLoading(true, stage);
+    });
     await applyVideoPayload(data);
   } catch (err) {
     alert(`Failed to load YouTube video: ${err.message}`);
