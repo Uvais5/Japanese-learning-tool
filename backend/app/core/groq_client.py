@@ -61,15 +61,47 @@ def _media_duration_seconds(path: Path) -> float:
 
 
 def _prepare_audio_chunks(audio_path: Path, work_dir: Path) -> list[tuple[Path, float]]:
-    """Upload directly if already Groq-compatible and <23MB; otherwise compress/split with ffmpeg."""
-    if (
-        audio_path.suffix.lower() in _GROQ_DIRECT_EXTS
-        and audio_path.exists()
-        and audio_path.stat().st_size <= MAX_UPLOAD_BYTES
-    ):
+    """Upload directly if <23MB; split with -c copy for m4a/mp3/ogg when >23MB; else compress."""
+    ext = audio_path.suffix.lower()
+    if ext in _GROQ_DIRECT_EXTS and audio_path.exists() and audio_path.stat().st_size <= MAX_UPLOAD_BYTES:
         return [(audio_path, 0.0)]
 
     ffmpeg_bin = get_ffmpeg_path()
+
+    # Fast stream-copy split for long audio files (0s re-encoding)
+    if ext in {".m4a", ".mp3", ".ogg"} and audio_path.exists():
+        copy_pattern = str(work_dir / f"groq_copy_%03d{ext}")
+        copy_proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(audio_path),
+                "-f",
+                "segment",
+                "-segment_time",
+                "1200",
+                "-c",
+                "copy",
+                copy_pattern,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        copy_chunks = sorted(work_dir.glob(f"groq_copy_*{ext}"))
+        if (
+            copy_proc.returncode == 0
+            and copy_chunks
+            and all(c.stat().st_size <= MAX_UPLOAD_BYTES for c in copy_chunks)
+        ):
+            chunks: list[tuple[Path, float]] = []
+            offset = 0.0
+            for c in copy_chunks:
+                chunks.append((c, offset))
+                offset += _media_duration_seconds(c)
+            return chunks
+
     compressed = work_dir / "groq_upload.mp3"
     cmd = [
         ffmpeg_bin,

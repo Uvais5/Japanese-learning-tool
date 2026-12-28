@@ -130,10 +130,10 @@ def _download_with_ytdlp_cli(
     if cookies_file.exists():
         base_cmd.extend(["--cookies", str(cookies_file)])
 
-    # In Groq mode, prefer <=96kbps (<23MB for ~35-50m) so it uploads directly without ffmpeg re-encoding
+    # In Groq mode, prefer <=70kbps audio (~13MB for 35m) so it uploads directly with 0s ffmpeg CPU
     fmt = (
-        "bestaudio[ext=webm][filesize<23M]/bestaudio[ext=m4a][filesize<23M]/"
-        "bestaudio[abr<=96]/bestaudio/best"
+        "bestaudio[abr<=70][ext=m4a]/bestaudio[abr<=70][ext=webm]/"
+        "bestaudio[filesize<22M]/bestaudio/best"
         if prefer_compact_audio
         else "bestaudio/best"
     )
@@ -223,8 +223,8 @@ def download_youtube_audio(url_or_id: str, convert_to_wav: bool = True) -> dict[
         )
     else:
         fmt = (
-            "bestaudio[ext=webm][filesize<23M]/bestaudio[ext=m4a][filesize<23M]/"
-            "bestaudio[abr<=96]/bestaudio/best"
+            "bestaudio[abr<=70][ext=m4a]/bestaudio[abr<=70][ext=webm]/"
+            "bestaudio[filesize<22M]/bestaudio/best"
             if prefer_compact
             else "bestaudio/best"
         )
