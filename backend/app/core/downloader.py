@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 import yt_dlp
 
-from app.config import DOWNLOADS_DIR, get_ffmpeg_path, get_ytdlp_path
+from app.config import BASE_DIR, DOWNLOADS_DIR, get_ffmpeg_path, get_ytdlp_path
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _VTT_TIME_RE = re.compile(
@@ -115,16 +115,20 @@ def _download_with_ytdlp_cli(
     work_dir: Path,
     prefer_compact_audio: bool = False,
 ) -> dict[str, Any]:
-    """Download best audio and info.json using standalone yt-dlp; fetch EN subtitles best-effort."""
+    """Download best audio and info.json using yt-dlp CLI with IPv4 and client fallbacks."""
     out_tmpl = str(work_dir / f"{video_id}.%(ext)s")
     base_cmd = [
         ytdlp_bin,
         "--no-playlist",
         "--no-warnings",
         "--no-part",
+        "--force-ipv4",
     ]
     if shutil.which("node"):
         base_cmd.extend(["--js-runtimes", "node"])
+    cookies_file = BASE_DIR / "cookies.txt"
+    if cookies_file.exists():
+        base_cmd.extend(["--cookies", str(cookies_file)])
 
     # In Groq mode, prefer <=96kbps (<23MB for ~35-50m) so it uploads directly without ffmpeg re-encoding
     fmt = (
@@ -134,20 +138,32 @@ def _download_with_ytdlp_cli(
         else "bestaudio/best"
     )
 
-    # 1. Download audio + metadata without subtitles so subtitle 429 rate-limits never abort the video
-    audio_cmd = [
-        *base_cmd,
-        "-f",
-        fmt,
-        "--write-info-json",
-        "-o",
-        out_tmpl,
-        yt_url,
+    # 1. Try default + fallback YouTube player clients to bypass 403 Forbidden
+    client_args_list: list[str | None] = [
+        None,
+        "youtube:player_client=android_vr",
+        "youtube:player_client=tv",
+        "youtube:player_client=web_safari",
     ]
-    proc = subprocess.run(audio_cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        err_msg = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(err_msg[-500:] if err_msg else f"yt-dlp exited with code {proc.returncode}")
+    last_err = ""
+    succeeded = False
+    for extra_arg in client_args_list:
+        for stale in work_dir.glob(f"{video_id}.*"):
+            if stale.suffix.lower() not in {".vtt"}:
+                stale.unlink(missing_ok=True)
+        audio_cmd = [*base_cmd]
+        if extra_arg:
+            audio_cmd.extend(["--extractor-args", extra_arg])
+        audio_cmd.extend(["-f", fmt, "--write-info-json", "-o", out_tmpl, yt_url])
+
+        proc = subprocess.run(audio_cmd, capture_output=True, text=True, check=False)
+        if proc.returncode == 0:
+            succeeded = True
+            break
+        last_err = (proc.stderr or proc.stdout or "").strip()
+
+    if not succeeded:
+        raise RuntimeError(last_err[-500:] if last_err else "yt-dlp audio download failed")
 
     # 2. Best-effort English subtitle download; ignore 429/missing subs (Whisper translates locally)
     sub_cmd = [
